@@ -425,6 +425,9 @@ body.t-ivory .prow{background:rgba(155,106,31,.07)}
 .ord-row .b button:disabled{opacity:.3}
 .ord-row.moved{box-shadow:0 0 0 2px var(--gold)}
 .upd-card{display:flex;align-items:center;gap:12px;padding:12px 14px;margin-bottom:14px;border:1px solid var(--gold)}
+.upd-ver{margin:2px 0 8px;color:var(--muted);font-size:13.5px}
+.upd-notes{white-space:pre-line;text-align:start;font-size:13.5px;line-height:1.75;color:var(--ink);max-height:32vh;overflow-y:auto;margin:6px 0;padding:10px 12px;border:1px solid var(--line);border-radius:14px;background:rgba(255,255,255,.06)}
+.upd-help{margin:8px 0 0;font-size:13px;color:var(--muted);line-height:1.7}
 .upd-card .ic{font-size:28px}.upd-card .t{flex:1}.upd-card .t b{display:block}.upd-card .t small{color:var(--muted)}
 .upd-card .b{display:flex;gap:6px;align-items:center}
 /* التقييم */

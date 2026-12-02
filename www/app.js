@@ -430,31 +430,97 @@ window.addEventListener('focus', resetTick);
 window.addEventListener('pageshow', resetTick);
 try { const CA = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App; if (CA) { CA.addListener('resume', resetTick); CA.addListener('appStateChange', st => { if (st && st.isActive) resetTick(); }); } } catch (e) {}
 
-/* ---------- تنبيه «يتوفر إصدار أحدث» ---------- */
+/* ---------- التحديثات: تنبيه تلقائي اختياري + «البحث عن تحديث» من الإعدادات ----------
+   تطبيق أندرويد: يُنزَّل ملف الـAPK من آخر Release مباشرة ويُثبَّت فوق التطبيق (المفتاح ثابت، فلا حاجة للحذف).
+   الويب: يُحدَّث الـService Worker ثم يُعاد تحميل الصفحة. */
 // الرقم يُكتب تلقائيًا من وسم الإصدار عند النشر (نفس نمط appver)
 const APP_VER = '<span class="appver">1.7.0</span>'.replace(/<[^>]+>/g, '').trim();
 const verCmp = (a, b) => { const x = String(a).replace(/^v/i, '').split('.').map(Number), y = String(b).replace(/^v/i, '').split('.').map(Number);
   for (let i = 0; i < 3; i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d; } return 0; };
+const RAWD_REPO = 'mohammadelshennawy-bit/rawd-azkar', RAWD_DL = 'https://mohammadelshennawy-bit.github.io/rawd-azkar/download.html';
+const isNativeApp = () => !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
 S.upd = S.upd || {};
-function checkUpdate() {
-  if (!navigator.onLine || (S.upd.at && Date.now() - S.upd.at < 6 * 3600e3)) return;
-  fetch('https://api.github.com/repos/mohammadelshennawy-bit/rawd-azkar/releases/latest').then(r => r.ok ? r.json() : null).then(j => {
-    if (!j || !j.tag_name) return;
-    S.upd = Object.assign(S.upd, { at: Date.now(), latest: j.tag_name.replace(/^v/i, '') }); save();
-    if (/^#\/?($|\?|home)/.test(CUR) && updateAvail()) route();
-  }).catch(() => {});
+const updAuto = () => S.upd.auto !== false;
+const newerExists = () => !!S.upd.latest && verCmp(S.upd.latest, APP_VER) > 0;
+async function fetchLatest() {
+  const c = new AbortController(), tm = setTimeout(() => c.abort(), 15000);
+  try {
+    const r = await fetch(`https://api.github.com/repos/${RAWD_REPO}/releases/latest`, { cache: 'no-store', signal: c.signal });
+    const j = r.ok ? await r.json() : null; if (!j || !j.tag_name) throw new Error('no release');
+    const apk = (j.assets || []).find(x => /\.apk$/i.test(x.name || ''));
+    S.upd = Object.assign(S.upd, { at: Date.now(), latest: j.tag_name.replace(/^v/i, ''), apk: apk ? apk.browser_download_url : '', size: apk ? apk.size : 0, notes: String(j.body || '').slice(0, 1500) });
+    save(); return S.upd;
+  } finally { clearTimeout(tm); }
 }
-const updateAvail = () => S.upd.latest && verCmp(S.upd.latest, APP_VER) > 0 && S.upd.hide !== S.upd.latest;
+function checkUpdate() {
+  if (!updAuto() || !navigator.onLine || (S.upd.at && Date.now() - S.upd.at < 6 * 3600e3)) return;
+  fetchLatest().then(() => { if (/^#\/?($|\?|home)/.test(CUR) && updateAvail()) route(); }).catch(() => {});
+}
+const updateAvail = () => updAuto() && newerExists() && S.upd.hide !== S.upd.latest;
 function updBanner() {
   if (!updateAvail()) return '';
-  const native = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
-  return `<section class="glass upd-card"><span class="ic">🎉</span><div class="t"><b>${tr('يتوفر إصدار جديد')} ${esc(S.upd.latest)}</b>
-    <small>${tr('إصدارك الحالي')} ${esc(APP_VER)}${native ? ' — ' + t('حمّل ملف التحديث وثبّته فوق التطبيق الحالي') : ''}</small></div>
-    <div class="b">${native ? `<a class="btn btn-gold" href="https://mohammadelshennawy-bit.github.io/rawd-azkar/download.html" target="_blank" rel="noopener">${tr('تحديث')}</a>`
-      : `<button class="btn btn-gold" id="updNow">${tr('تحديث')}</button>`}<button class="btn btn-ghost" id="updLater" aria-label="${tr('لاحقًا')}">✕</button></div></section>`;
+  return `<section class="glass upd-card" data-noi18n><span class="ic">🎉</span><div class="t"><b>${EN ? 'A new version is available' : 'يتوفر إصدار جديد'} ${esc(S.upd.latest)}</b>
+    <small>${EN ? 'Your version' : 'إصدارك الحالي'} ${esc(APP_VER)}${isNativeApp() ? ' — ' + (EN ? 'installs over the current app, no need to uninstall' : 'يُثبَّت فوق التطبيق الحالي دون حذفه') : ''}</small></div>
+    <div class="b"><button class="btn btn-gold" id="updNow">${EN ? 'Update' : 'تحديث'}</button><button class="btn btn-ghost" id="updLater" aria-label="${EN ? 'Later' : 'لاحقًا'}">✕</button></div></section>`;
+}
+// الويب: تحديث الـService Worker ثم إعادة التحميل بعد تفعيل النسخة الجديدة
+async function applyWebUpdate() {
+  try {
+    const r = await navigator.serviceWorker.getRegistration();
+    if (r) { await r.update(); if (r.installing || r.waiting) await new Promise(res => { navigator.serviceWorker.addEventListener('controllerchange', res, { once: true }); setTimeout(res, 8000); }); }
+  } catch (e) {}
+  location.reload();
+}
+function openUpdDialog() {
+  const old = $('#updDlg'); if (old) old.remove();
+  const native = isNativeApp(), ios = native && window.Capacitor.getPlatform && window.Capacitor.getPlatform() === 'ios';
+  const url = ios || !S.upd.apk ? RAWD_DL : S.upd.apk;
+  const mb = native && !ios && S.upd.size ? ` (${Math.max(1, Math.round(S.upd.size / 1048576))} ${EN ? 'MB' : 'م.ب'})` : '';
+  const help = native ? (ios ? (EN ? 'Open the download page to install the new version.' : 'افتح صفحة التحميل لتثبيت الإصدار الجديد.')
+      : (EN ? 'When the download finishes, open the file and tap “Update”. No need to uninstall — your counters and settings stay as they are.' : 'بعد اكتمال التنزيل افتح الملف واضغط «تحديث». لا حاجة لحذف التطبيق، وتبقى عدّاداتك وإعداداتك كما هي.'))
+    : (EN ? 'The app will restart with the new version.' : 'سيُعاد تشغيل التطبيق بالإصدار الجديد.');
+  const w = document.createElement('div'); w.id = 'updDlg'; w.className = 'rmd-back'; w.setAttribute('role', 'dialog'); w.setAttribute('aria-modal', 'true'); w.dataset.noi18n = '';
+  w.innerHTML = `<div class="rmd glass"><button class="rmd-x" aria-label="${EN ? 'Close' : 'إغلاق'}">✕</button>
+    <h3>🎉 ${EN ? 'A new version is available' : 'يتوفر إصدار جديد'} ${esc(S.upd.latest)}</h3>
+    <p class="upd-ver">${EN ? 'Your version' : 'إصدارك الحالي'} ${esc(APP_VER)}</p>
+    ${S.upd.notes ? `<div class="upd-notes">${esc(S.upd.notes)}</div>` : ''}
+    <p class="upd-help">${help}</p>
+    <div class="rmd-btns"><button class="btn btn-gold" data-u="get">${native ? (EN ? 'Download update' : 'تنزيل التحديث') + mb : (EN ? 'Update now' : 'تحديث الآن')}</button><button class="btn btn-ghost" data-u="later">${EN ? 'Later' : 'لاحقًا'}</button></div></div>`;
+  document.body.appendChild(w);
+  const close = () => w.remove();
+  w.addEventListener('click', e => {
+    if (e.target === w || e.target.closest('.rmd-x')) return close();
+    if (e.target.closest('[data-u="later"]')) { S.upd.hide = S.upd.latest; save(); close(); if (/^#\/?($|\?|home)/.test(CUR)) route(); return; }
+    if (e.target.closest('[data-u="get"]')) { close(); if (native) location.href = url; else applyWebUpdate(); }
+  });
+  setTimeout(() => { const b = w.querySelector('[data-u="get"]'); if (b) b.focus(); }, 50);
+}
+async function manualUpdateCheck(btn) {
+  if (!navigator.onLine) return toast(EN ? 'No internet connection' : 'لا يوجد اتصال بالإنترنت');
+  const label = btn.textContent; btn.disabled = true; btn.textContent = EN ? 'Checking…' : 'جارٍ البحث…';
+  try { await fetchLatest(); if (newerExists()) openUpdDialog(); else toast((EN ? 'You have the latest version ' : 'أنت على أحدث إصدار ') + APP_VER); }
+  catch (e) { toast(EN ? 'Couldn’t check for updates. Try again later.' : 'تعذّر البحث عن تحديث. حاول لاحقًا'); }
+  finally { btn.disabled = false; btn.textContent = label; const s = $('#updInfo'); if (s) s.textContent = updInfoText(); }
+}
+function updInfoText() {
+  if (newerExists()) return (EN ? 'Version ' : 'يتوفر الإصدار ') + S.upd.latest + (EN ? ' is available' : '');
+  if (!S.upd.at) return '';
+  let d = ''; try { d = new Date(S.upd.at).toLocaleString(EN ? 'en-GB' : 'ar-EG-u-nu-latn', { day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit' }); } catch (e) {}
+  return (EN ? 'Last checked: ' : 'آخر بحث: ') + d;
+}
+function updSettingsHTML() {
+  return `<div class="section-title" data-noi18n>${EN ? 'Updates' : 'التحديثات'}</div>
+    <div class="glass set-group" data-noi18n>
+      <div class="set-row"><div class="t"><b>${EN ? 'Current version' : 'الإصدار الحالي'} ${esc(APP_VER)}</b><small id="updInfo">${esc(updInfoText())}</small></div><button class="btn btn-gold btn-sm" id="updCheck">${EN ? 'Check for updates' : 'البحث عن تحديث'}</button></div>
+      <div class="set-row"><div class="t"><b>${EN ? 'Notify me about new versions' : 'تنبيهي تلقائيًا عند صدور تحديث'}</b><small>${EN ? 'Checks every few hours when online' : 'يبحث كل بضع ساعات عند الاتصال بالإنترنت'}</small></div><button class="switch ${updAuto() ? 'on' : ''}" id="updAutoSw" aria-label="${EN ? 'Notify me about new versions' : 'تنبيهي تلقائيًا عند صدور تحديث'}"></button></div>
+    </div>`;
+}
+function bindUpdSettings() {
+  const c = $('#updCheck'); if (c) c.onclick = () => manualUpdateCheck(c);
+  const a = $('#updAutoSw'); if (a) a.onclick = () => { S.upd.auto = !updAuto(); save(); a.classList.toggle('on', updAuto()); if (updAuto()) { S.upd.at = 0; checkUpdate(); } };
 }
 function bindUpdate() {
-  const n = $('#updNow'); if (n) n.onclick = async () => { try { const r = await navigator.serviceWorker.getRegistration(); if (r) await r.update(); } catch (e) {} location.reload(); };
+  const n = $('#updNow'); if (n) n.onclick = () => openUpdDialog();
   const l = $('#updLater'); if (l) l.onclick = () => { S.upd.hide = S.upd.latest; save(); route(); };
 }
 setTimeout(checkUpdate, 3000);
@@ -1488,6 +1554,7 @@ function renderSettings() {
     <div class="section-title">من تطبيقات مِشْكَاة</div>
     <a class="glass made-by" style="margin:0 0 10px" href="https://mishkatapps.github.io/" target="_blank" rel="noopener"><span class="sp-logo">${LOGO}</span><span><b>موقع مِشْكَاة ↗</b><small dir="ltr" style="display:block;text-align:right">mishkatapps.github.io</small></span></a>
     <a class="glass made-by" href="https://mohammadelshennawy-bit.github.io/Quran-app/download.html" target="_blank" rel="noopener" style="margin-top:0"><img src="img/mushaf-icon.jpg" alt="" style="width:46px;height:46px;border-radius:12px;flex-shrink:0"><span><b>المصحف الشريف ↗</b><small>برواية حفص عن عاصم، بفهرس وبحث وعلامات — يعمل دون إنترنت</small></span></a>
+    ${updSettingsHTML()}
     <div class="section-title">عن التطبيق</div>
     <div class="glass set-group"><div class="set-row" style="display:block;line-height:1.9;font-size:14px;color:var(--muted)">
       <b style="color:var(--ink)">روض الذكر <span class="appver">1.4.8</span></b> — ${DATA.length} بابًا و${Object.keys(ITEM).length} نصًّا مشكولًا من:<br>
@@ -1497,6 +1564,7 @@ function renderSettings() {
   </div>`;
   view.querySelectorAll('#themeSeg button').forEach(b => b.onclick = () => { st.theme = b.dataset.v; save(); applySettings(); renderSettings(); });
   view.querySelectorAll('[data-font]').forEach(b => b.onclick = () => { st.font = b.dataset.font; save(); applySettings(); view.querySelectorAll('[data-font]').forEach(x => x.classList.toggle('on', x === b)); });
+  bindUpdSettings();
   $('#fsRange').oninput = e => { st.fs = +e.target.value; applySettings(); save(); $('#fsVal').textContent = Math.round(21 * st.fs); };
   view.querySelectorAll('[data-lang]').forEach(b => b.onclick = () => { if (window.I18N && b.dataset.lang !== I18N.lang) I18N.setLang(b.dataset.lang); });
   view.querySelectorAll('[data-rem]').forEach(b => b.onclick = async () => {
