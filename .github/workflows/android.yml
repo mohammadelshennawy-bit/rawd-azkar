@@ -29,12 +29,31 @@ jobs:
         run: |
           # بدون المفتاح الثابت يتولد مفتاح مؤقت جديد كل مرة، فيرفض أندرويد تثبيت التحديث فوق التطبيق.
           if [ -z "$KS" ]; then echo "::error::ANDROID_DEBUG_KEYSTORE secret is missing. Add it in Settings > Secrets and variables > Actions."; exit 1; fi
-          for d in "$HOME/.android" "${ANDROID_USER_HOME:-}" "${ANDROID_PREFS_ROOT:-}"; do
-            [ -n "$d" ] || continue; mkdir -p "$d"; echo "$KS" | base64 -d > "$d/debug.keystore"
-          done
-          keytool -list -v -keystore "$HOME/.android/debug.keystore" -storepass android | grep -E "Alias|SHA256:"
+          echo "$KS" | base64 -d --ignore-garbage > "$RUNNER_TEMP/fixed.keystore"
+          echo "FIXED_KS=$RUNNER_TEMP/fixed.keystore" >> "$GITHUB_ENV"
+          keytool -list -v -keystore "$RUNNER_TEMP/fixed.keystore" -storepass android | grep -E "Alias|SHA256:"
       - run: npm install
       - run: npx cap add android
+      - name: Sign the APK explicitly with the fixed key
+        run: |
+          # نحدد مفتاح التوقيع صراحة بدل الاعتماد على ~/.android/debug.keystore (الذي كان Gradle يتجاهله ويولّد مفتاحًا جديدًا)
+          cat >> android/app/build.gradle <<'GRADLE'
+
+          android {
+              signingConfigs {
+                  fixed {
+                      storeFile file(System.getenv('FIXED_KS'))
+                      storePassword 'android'
+                      keyAlias 'androiddebugkey'
+                      keyPassword 'android'
+                  }
+              }
+              buildTypes {
+                  debug { signingConfig signingConfigs.fixed }
+              }
+          }
+          GRADLE
+          tail -16 android/app/build.gradle
       - name: Set Android version (shown in phone settings)
         run: |
           G=android/app/build.gradle
