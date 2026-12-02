@@ -27,11 +27,12 @@ jobs:
       - name: Use fixed signing key (updates install over old version)
         env: {KS: '${{ secrets.ANDROID_DEBUG_KEYSTORE }}'}
         run: |
-          if [ -z "$KS" ]; then echo "::warning::ANDROID_DEBUG_KEYSTORE secret is missing - APK will use a temporary key"; exit 0; fi
+          # بدون المفتاح الثابت يتولد مفتاح مؤقت جديد كل مرة، فيرفض أندرويد تثبيت التحديث فوق التطبيق.
+          if [ -z "$KS" ]; then echo "::error::ANDROID_DEBUG_KEYSTORE secret is missing. Add it in Settings > Secrets and variables > Actions."; exit 1; fi
           for d in "$HOME/.android" "${ANDROID_USER_HOME:-}" "${ANDROID_PREFS_ROOT:-}"; do
             [ -n "$d" ] || continue; mkdir -p "$d"; echo "$KS" | base64 -d > "$d/debug.keystore"
           done
-          keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android | tail -2
+          keytool -list -v -keystore "$HOME/.android/debug.keystore" -storepass android | grep -E "Alias|SHA256:"
       - run: npm install
       - run: npx cap add android
       - name: Set Android version (shown in phone settings)
@@ -46,6 +47,12 @@ jobs:
       - name: Build debug APK
         run: cd android && chmod +x gradlew && ./gradlew assembleDebug
       - run: cp android/app/build/outputs/apk/debug/app-debug.apk rawd-azkar.apk
+      - name: Verify the APK is signed with the fixed key
+        run: |
+          EXPECTED='60:A5:90:BD:CE:3B:16:F8:9B:8C:B5:43:08:31:88:AC:D7:91:F0:22:ED:2E:C2:C2:2D:11:1B:E6:19:1B:90:C2'
+          GOT=$(keytool -printcert -jarfile rawd-azkar.apk | grep -m1 'SHA256:' | awk '{print $2}')
+          echo "APK signing certificate SHA256: $GOT"
+          [ "$GOT" = "$EXPECTED" ] || { echo "::error::APK is signed with an unexpected key ($GOT). Users would have to uninstall to update."; exit 1; }
       - uses: actions/upload-artifact@v4
         with: {name: rawd-azkar-android-apk, path: rawd-azkar.apk}
       - name: Attach APK to release
