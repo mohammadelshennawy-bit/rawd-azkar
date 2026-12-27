@@ -21,6 +21,7 @@ self.addEventListener('fetch', e => {
     return;
   }
   if (url.origin !== location.origin) return;
+  if (url.pathname.endsWith('/sw.js')) return;   // يُقرأ من الشبكة دائمًا لمعرفة رقم الإصدار المنشور
   // ملف الإعدادات: من الشبكة أولًا ليُطبَّق أي تعديل فورًا، ومن الذاكرة دون إنترنت
   if (url.pathname.endsWith('/config.js')) {
     e.respondWith(fetch(new Request(req, { cache: 'reload' })).then(res => { if (res.ok) { const cp = res.clone(); caches.open(VERSION).then(c => c.put('config.js', cp)); } return res; })

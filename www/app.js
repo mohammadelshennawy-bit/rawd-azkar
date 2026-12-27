@@ -490,7 +490,8 @@ async function fetchLatest() {
   const android = isNativeApp() && !(window.Capacitor.getPlatform && window.Capacitor.getPlatform() === 'ios');
   try {
     let u = null;
-    try {
+    // الويب: المرجع هو الإصدار المنشور فعلًا على الموقع، فلا يظهر تنبيه بتحديث لم يُنشر بعد
+    if (isNativeApp()) try {
       const r = await get(`https://api.github.com/repos/${RAWD_REPO}/releases/latest`), j = r.ok ? await r.json() : null;
       if (j && j.tag_name) { const apk = (j.assets || []).find(x => /\.apk$/i.test(x.name || ''));
         u = { latest: j.tag_name.replace(/^v/i, ''), apk: apk ? apk.browser_download_url : '', size: apk ? apk.size : 0, notes: String(j.body || '').slice(0, 1500) };
