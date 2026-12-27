@@ -19,6 +19,8 @@ jobs:
           [ -n "$VER" ] || VER=$(node -p "require('./package.json').version")
           echo "VER=$VER" >> "$GITHUB_ENV"
           grep -rl 'class="appver"' www | xargs -r sed -i -E "s#<span class=\"appver\">[^<]*</span>#<span class=\"appver\">$VER</span>#g"
+          # رقم التخزين يتغيّر مع كل بناء، وإلا بقي التطبيق يعرض ملفات النسخة القديمة بعد التحديث
+          sed -i -E "s/^const VERSION = '[^']*'/const VERSION = 'rawd-$VER-${GITHUB_SHA::7}'/" www/sw.js
           echo "App version: $VER"; grep -rho '<span class="appver">[^<]*</span>' www | head -1
       - uses: actions/setup-node@v4
         with: {node-version: 20}

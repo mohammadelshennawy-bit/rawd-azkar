@@ -235,23 +235,65 @@ function startTicker() {
 
 /* ---------- router (internal: works even where link navigation is blocked, e.g. iPhone Files preview) ---------- */
 let CUR = location.hash || '#/';
-const STACK = [];
+/* زر الرجوع: كل شاشة لها مدخل في سجل المتصفح رقمه i، وتحتها مدخل حارس (i = -1).
+   الرجوع ينقل إلى الشاشة السابقة حتى الرئيسية، ولا يُغلق التطبيق منها إلا بضغطتين متتاليتين. */
+let STACK = [], histOk = true, backAt = 0;
+const routeOf = h => (h.replace(/^#\/?/, '').split(/[/?]/)[0]) || 'home';
+const atHome = () => routeOf(CUR) === 'home';
 function setHash(h, replace) {
-  try { if (replace) history.replaceState(null, '', h); else history.pushState(null, '', h); } catch (e) {}
+  const st = { i: STACK.length, s: STACK };
+  try { if (replace) history.replaceState(st, '', h); else history.pushState(st, '', h); } catch (e) { histOk = false; }
 }
+function histInit() {
+  const st = history.state;
+  if (st && st.i >= 0 && Array.isArray(st.s)) { STACK = st.s.slice(); return; }   // بعد إعادة التحميل
+  try { history.replaceState({ i: -1 }, '', CUR); history.pushState({ i: 0, s: [] }, '', CUR); } catch (e) { histOk = false; }
+}
+function goHome() { const n = STACK.length; STACK = []; CUR = '#/'; if (n && histOk) { route(); history.go(-n); } else { setHash(CUR, true); route(); } }
 function nav(h, replace) {
   if (!h || h === '#') h = '#/';
-  if (!replace && h !== CUR) STACK.push(CUR);
+  if (routeOf(h) === 'home') return goHome();
+  if (h === CUR) replace = true;
+  if (!replace) STACK.push(CUR);
   CUR = h; setHash(h, replace); route();
 }
 function replaceNav(h) { CUR = h; setHash(h, true); }
-function goBack() { const h = STACK.pop() || '#/'; CUR = h; setHash(h, true); route(); }
+// النوافذ المفتوحة فوق الشاشة: الرجوع يغلقها أولًا
+function closeOverlay() {
+  const o = document.querySelector('.rmd-back'); if (o) { o.remove(); return true; }
+  if ($('.ord-list')) { route(); return true; }   // شاشة ترتيب الأذكار ← الباب نفسه
+  const c = $('#cover:not(.gone)'); if (c) { $('#cvStart').click(); return true; }
+  return false;
+}
+// الضغط على رجوع في الرئيسية: تنبيه أولًا، ولا خروج إلا بضغطة ثانية خلال ثانيتين
+function leaveTwice() {
+  if (Date.now() - backAt < 2200) { backAt = 0; return true; }
+  backAt = Date.now(); toast(EN ? 'You are on the home screen — press back again to leave' : 'أنت في الرئيسية — اضغط رجوع مرة أخرى للخروج'); return false;
+}
+function goBack() {   // سهم الرجوع أعلى الشاشة، وزر الهاتف في تطبيق أندرويد
+  if (closeOverlay()) return;
+  if (STACK.length && histOk) { history.back(); return; }
+  if (STACK.length) { CUR = STACK.pop(); route(); return; }
+  if (!atHome()) goHome();
+}
 document.addEventListener('click', e => {
   const a = e.target.closest && e.target.closest('a[href^="#"]');
   if (!a) return;
-  e.preventDefault(); nav(a.getAttribute('href'));
+  e.preventDefault(); if (a.getAttribute('href') !== '#') nav(a.getAttribute('href'));
 }, true);
-window.addEventListener('popstate', () => { if (location.hash && location.hash !== CUR) { CUR = location.hash; route(); } });
+window.addEventListener('popstate', e => {
+  const st = e.state, n = STACK.length;
+  if (!st || st.i === undefined) {   // رابط خارجي أو تنبيه غيّر العنوان مباشرة
+    const h = location.hash || '#/'; if (h === CUR) { setHash(h, true); return; }
+    STACK.push(CUR); CUR = h; setHash(h, true); route(); return;
+  }
+  if (st.i === n) { setHash(CUR, true); return; }
+  if (st.i > n) { STACK = (st.s || []).slice(); CUR = location.hash || '#/'; route(); return; }   // زر «للأمام»
+  if (closeOverlay()) { history.go(n - st.i); return; }
+  if (st.i >= 0) { CUR = STACK[st.i] || '#/'; STACK = STACK.slice(0, st.i); setHash(CUR, true); route(); return; }
+  if (!atHome()) { STACK = []; CUR = '#/'; route(); history.go(1); return; }   // فُتح على شاشة داخلية مباشرة
+  if (leaveTwice()) history.back(); else history.go(1);
+});
 let prevDepth = 0;
 const depthOf = r => r === '' || r === 'home' ? 0 : (['sections','tasbih','favorites','settings','search','prayer','support','rate'].includes(r) ? 1 : 2);
 function route() {
@@ -291,7 +333,6 @@ function route() {
     default: renderHome();
   }
 }
-window.addEventListener('hashchange', () => { if (location.hash !== CUR) { CUR = location.hash || '#/'; route(); } });
 $('#btnBack').onclick = () => goBack();
 $('#btnSearch').onclick = () => nav('#/search');
 const THEMES = ['nature', 'night', 'ivory'], THEME_NAMES = { nature: 'سمة الطبيعة', night: 'السمة الليلية', ivory: 'السمة العاجية' };
@@ -442,14 +483,24 @@ const isNativeApp = () => !!(window.Capacitor && window.Capacitor.isNativePlatfo
 S.upd = S.upd || {};
 const updAuto = () => S.upd.auto !== false;
 const newerExists = () => !!S.upd.latest && verCmp(S.upd.latest, APP_VER) > 0;
+const RAWD_APK = `https://github.com/${RAWD_REPO}/releases/latest/download/rawd-azkar.apk`;
 async function fetchLatest() {
   const c = new AbortController(), tm = setTimeout(() => c.abort(), 15000);
+  const get = u => fetch(u, { cache: 'no-store', signal: c.signal });
+  const android = isNativeApp() && !(window.Capacitor.getPlatform && window.Capacitor.getPlatform() === 'ios');
   try {
-    const r = await fetch(`https://api.github.com/repos/${RAWD_REPO}/releases/latest`, { cache: 'no-store', signal: c.signal });
-    const j = r.ok ? await r.json() : null; if (!j || !j.tag_name) throw new Error('no release');
-    const apk = (j.assets || []).find(x => /\.apk$/i.test(x.name || ''));
-    S.upd = Object.assign(S.upd, { at: Date.now(), latest: j.tag_name.replace(/^v/i, ''), apk: apk ? apk.browser_download_url : '', size: apk ? apk.size : 0, notes: String(j.body || '').slice(0, 1500) });
-    save(); return S.upd;
+    let u = null;
+    try {
+      const r = await get(`https://api.github.com/repos/${RAWD_REPO}/releases/latest`), j = r.ok ? await r.json() : null;
+      if (j && j.tag_name) { const apk = (j.assets || []).find(x => /\.apk$/i.test(x.name || ''));
+        u = { latest: j.tag_name.replace(/^v/i, ''), apk: apk ? apk.browser_download_url : '', size: apk ? apk.size : 0, notes: String(j.body || '').slice(0, 1500) };
+        if (android && !apk) u = { latest: S.upd.latest || APP_VER, apk: S.upd.apk || '', size: S.upd.size || 0, notes: S.upd.notes || '' }; }   // الإصدار نُشر وملفه ما زال يُبنى: ننتظر البحث التالي
+    } catch (e) { if (c.signal.aborted) throw e; }
+    if (!u) {   // بديل عند بلوغ حد الطلبات في GitHub: رقم الإصدار المنشور على موقع التطبيق
+      const m = /VERSION = 'rawd-(\d+(?:\.\d+)*)/.exec(await (await get(RAWD_DL.replace('download.html', 'sw.js'))).text());
+      if (!m) throw new Error('no release'); u = { latest: m[1], apk: RAWD_APK, size: 0, notes: '' };
+    }
+    S.upd = Object.assign(S.upd, { at: Date.now() }, u); save(); return S.upd;
   } finally { clearTimeout(tm); }
 }
 function checkUpdate() {
@@ -524,6 +575,7 @@ function bindUpdate() {
   const l = $('#updLater'); if (l) l.onclick = () => { S.upd.hide = S.upd.latest; save(); route(); };
 }
 setTimeout(checkUpdate, 3000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkUpdate(); });   // التطبيق المتروك في الخلفية أيامًا يبحث عند العودة إليه
 
 /* ======================================================================
    التهاني وتوصيات الوقت والتذكير المسبق — نفس بنك موقع مشكاة
@@ -1585,6 +1637,7 @@ function renderSettings() {
 
 /* ---------- boot ---------- */
 applySettings();
+histInit();
 greetInit();
 hadithInit();
 route();
@@ -1598,9 +1651,23 @@ route();
 })();
 try {
   const CapApp = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App;
-  if (CapApp) CapApp.addListener('backButton', () => { if (depthOf((CUR.replace(/^#\/?/, '').split(/[/?]/)[0]) || 'home') === 0) CapApp.exitApp(); else goBack(); });
+  if (CapApp) CapApp.addListener('backButton', () => {
+    if ($('.rmd-back, .ord-list') || $('#cover:not(.gone)') || STACK.length || !atHome()) return goBack();
+    if (leaveTwice()) CapApp.minimizeApp();   // يبقى التطبيق مفتوحًا في الخلفية ولا يُغلق
+  });
 } catch (e) {}
-if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+/* نسخة الويب تتحدّث وحدها: يُبحث عن نسخة جديدة عند الفتح والعودة، ثم تُطبَّق دون إزعاج القارئ
+   (فورًا في الرئيسية بعد الفتح مباشرة، وإلا عند خروج التطبيق إلى الخلفية). البيانات محفوظة فلا يضيع شيء. */
+if ('serviceWorker' in navigator && isNativeApp()) {   // التطبيق المثبّت ملفاته داخله: نزيل التخزين القديم حتى لا يعرض نسخة سابقة بعد التحديث
+  navigator.serviceWorker.getRegistrations().then(rs => Promise.all(rs.map(r => r.unregister()))).then(() => caches.keys()).then(ks => ks.forEach(k => caches.delete(k))).catch(() => {});
+} else if ('serviceWorker' in navigator && location.protocol !== 'file:' && !isNativeApp()) {
+  const SW = navigator.serviceWorker, had = !!SW.controller, t0 = Date.now(); let fresh = false, asked = Date.now();
+  const apply = () => { if (fresh && routeOf(CUR) !== 'rate') { fresh = false; location.reload(); } };
+  SW.addEventListener('controllerchange', () => { if (!had) return; fresh = true; if (document.hidden || (atHome() && !$('.rmd-back') && Date.now() - t0 < 15000)) apply(); });
+  window.addEventListener('load', () => SW.register('sw.js').catch(() => {}));
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return apply();
+    if (navigator.onLine && Date.now() - asked > 3600e3) { asked = Date.now(); SW.getRegistration().then(r => r && r.update()).catch(() => {}); }
+  });
 }
 })();
